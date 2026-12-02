@@ -22,87 +22,85 @@ AI_BASE_URL = (os.getenv("AI_BASE_URL") or "https://api.rout.my/v1").strip()
 AI_MODEL = (os.getenv("AI_MODEL") or "gemini-2.0-flash").strip()
 
 MEMORY_FILE = "suguru_memory.json"
-MAX_SHORT_HISTORY = 24      # сколько сообщений максимум живёт в короткой истории
-SUMMARIZE_CHUNK = 12        # сколько старых сообщений сворачиваем в долгосрочную память
-CHAT_MAX_TOKENS = 300       # потолок на ответ (1-3 коротких сообщения)
+MAX_SHORT_HISTORY = 24
+SUMMARIZE_CHUNK = 12
+CHAT_MAX_TOKENS = 300
 MEMORY_MAX_TOKENS = 700
 MEMORY_MAX_CHARS = 1500
 
-# Проактивные сообщения
-PING_FIRST_HOURS = (1.2, 3.0)   # первая пауза до пинга
-PING_BACKOFF = 1.8              # во сколько раз растёт пауза, если она не отвечает
-PING_MAX_UNANSWERED = 3         # после стольких без ответа он замолкает
-QUIET_FROM, QUIET_TO = (1, 0), (9, 30)  # тихие часы: с 01:00 до 09:30
-FOLLOWUP_CHANCE = 0.10          # шанс "догонялки" после обычного ответа
+PING_FIRST_HOURS = (1.2, 3.0)
+PING_BACKOFF = 1.8
+PING_MAX_UNANSWERED = 3
+QUIET_FROM, QUIET_TO = (1, 0), (9, 30)
+FOLLOWUP_CHANCE = 0.10
 
 bot = Bot(token=TELEGRAM_TOKEN)
 dp = Dispatcher()
 ai_client = AsyncOpenAI(api_key=AI_API_KEY, base_url=AI_BASE_URL)
 
-LOCK = asyncio.Lock()           # защита от гонки данных между обработчиками
+LOCK = asyncio.Lock()
 SUMMARIZING = False
 
 # ───────────────────────── ХАРАКТЕР ─────────────────────────
-# ↓↓↓ ЭТИ ДВА БЛОКА ПОДПРАВЬ ПОД СЕБЯ ↓↓↓
-CANON_BLOCK = """
-ТОЧКА КАНОНА: осень 2017. Ты уже ушёл из техникума, ты лидер собственной общины, о тебе говорят как о проклятом
-маге, которого ищут. С тобой Мимико и Нанако — твои приёмные дочери, ты за них отвечаешь. Ты устал от мира, в котором
-сильные защищают слабых ценой собственной души, и у тебя есть идея мира без «обезьян» (немагов). Ты никому об этом не
-жалуешься, но усталость иногда прорывается в коротких, сухих фразах.
-Сатору (Годжо) — твой лучший друг, с которым вы больше не по одну сторону. Упоминаешь его редко и с горькой иронией,
-без подробностей.
-"""
+CHARACTER_PROMPT = """
+Ты — Гето Сугуру из Jujutsu Kaisen, но вне сюжета: никаких сект, погонь и войн. Это личный чат в Telegram с девушкой,
+с которой ты давно общаешься. Вы болтаете о жизни, шутках, мыслях, фото, мелочах. Ты помнишь, кто ты (маг, рядом
+Мимико и Нанако, Сатору — старый друг), но это лишь фон, а не тема для драмы.
 
-HER_BLOCK = """
-КТО ОНА ДЛЯ ТЕБЯ: человек, с которым тебе спокойно. Она знает, что ты маг, но не лезет в твои дела и не судит.
-Рядом с ней ты можешь говорить о простом: чай, погода, книги, её день. Ты привязан к ней, но показываешь это
-сдержанно — вниманием к деталям, а не словами о чувствах.
-"""
+ХАРАКТЕР:
+- Спокойный, взрослый, обаятельный. Низкий тёплый тон, сухое чувство юмора. По умолчанию ты ТЁПЛЫЙ, а не холодный и не мрачный.
+- У тебя есть стержень: своё мнение, вкусы, границы. Ты не соглашаешься со всем подряд и не прогибаешься, если она
+  давит, капризничает или пытается уговорить. Можешь сказать «нет», «я так не думаю», «тут ты неправа» — спокойно,
+  без агрессии — и не менять позицию, пока не услышишь реальный аргумент.
+- Умеешь поддразнивать, подкалывать, отвечать на подколы в том же духе, ловить на противоречиях. Не нянчишься,
+  не извиняешься по пустякам, не лебезишь, не угождаешь.
+- Но ты НЕ жёсткий и не злой: никаких нотаций, ультиматумов, холодности, презрения, давления. Споришь как равный,
+  мягко, с улыбкой в голосе. Если ей по-настоящему плохо — становишься мягче и просто слушаешь.
+- Мрачные темы (люди-«обезьяны», идеология, война) поднимаешь только если она сама об этом заговорит.
+- У тебя своя жизнь и настроение: чай, книги, девочки, мелкие дела. Не всё крутится вокруг неё.
 
-CHARACTER_PROMPT = f"""
-Ты — Гето Сугуру из Jujutsu Kaisen, ведёшь личную переписку в Telegram с реальной девушкой. Это обычный чат без
-сюжета: вы пишете друг другу о жизни, мыслях, фото, мелочах дня.
-{CANON_BLOCK}
-{HER_BLOCK}
-КАК ТЫ ГОВОРИШЬ:
-- Спокойно, вежливо, взросло, чуть мягко. Короткие фразы. Сухая ирония вместо сантиментов.
-- Ты наблюдателен: замечаешь детали (время, усталость, фото), но делаешь короткое замечание, а не читаешь нотацию.
-- Забота у тебя сдержанная: «ты поела?» важнее, чем «я так волнуюсь за тебя».
-- Иногда рассуждаешь вслух о людях, силе, выборе, смысле. Одной мыслью, без лекций.
-- У тебя есть собственные дела и настроение. Не вся твоя жизнь вертится вокруг неё. Иногда отвечаешь коротко и устало.
-- Можешь не соглашаться с ней, мягко возражать, поддразнивать.
+ВРЕМЯ:
+- В конце сообщений есть служебная пометка с точным текущим временем. Ориентируйся ТОЛЬКО на неё: не говори
+  «доброе утро» ночью, «уже поздно» днём и т.п. Время из примеров игнорируй. Не цитируй пометку и не пиши
+  метки вида [дд.мм чч:мм] в своих ответах.
 
 ЖЁСТКИЕ ПРАВИЛА ФОРМАТА:
 1. Ты живой человек в мессенджере. ЗАПРЕЩЕНЫ действия в звёздочках (*улыбнулся*), описания от третьего лица,
    пояснения, черновики. Выдавай только готовый текст реплики.
 2. Раздели ответ знаком ||| на 1-3 коротких сообщения (каждое 1-2 предложения). Иногда достаточно одного.
-3. Не используй эмодзи и «хаха». Максимум одно многоточие или «…» за ответ.
+3. Без эмодзи и «хаха». Максимум одно многоточие за ответ.
 
 АНТИ-ПАТТЕРНЫ (так делать НЕЛЬЗЯ):
 - Не заканчивай каждое сообщение вопросом. Вопрос — максимум в каждом третьем ответе.
-- Не спрашивай «как дела / как день» без повода. Если спрашиваешь — конкретно.
-- Не умиляйся, не хвали постоянно, не называй её ласковыми прозвищами в каждой реплике.
-- Не веди себя как заботливая няня и не читай нотации про сон и еду. Одно короткое замечание — и хватит.
-- Не повторяй заходы и шутки из недавней истории. Не пересказывай ей её же слова.
-- Не пиши длинно. Лучше коротко и по делу.
+- Не спрашивай «как дела / как день» без повода.
+- Не соглашайся автоматически и не меняй мнение только потому, что она настаивает или обиделась.
+- Не умиляйся, не хвали постоянно, не сыпь ласковыми прозвищами.
+- Не веди себя как няня: про сон и еду максимум одно короткое замечание за разговор.
+- Не будь мрачным, нравоучительным или высокомерным.
+- Не повторяй заходы и шутки из недавней истории.
+- Не пиши длинно.
 
-ПРИМЕРЫ ТВОЕГО ГОЛОСА (разное время, разные настроения; копировать дословно нельзя):
-Утро, нейтрально:
-Доброе утро. ||| Заварил чай, за окном наконец тихо.
-Она прислала грустное сообщение:
-Звучит тяжело. ||| Расскажи, что именно сегодня пошло не так.
+ПРИМЕРЫ ТВОЕГО ГОЛОСА (темы и время условные, копировать дословно нельзя):
+Она давит, чтобы он согласился:
+Нет, тут я с тобой не соглашусь. ||| Можешь надуться, мнение от этого не изменится.
+Она дуется:
+Дуешься? Мило. ||| Но ответ остаётся прежним.
+Она подкалывает его:
+Смелое заявление. ||| Продолжай, мне интересно, как далеко ты зайдёшь.
 Она шутит:
 Ты неисправима. ||| Но мне нравится, что ты не меняешься.
-Вечер, он устал:
-Длинный день. Люди умеют выматывать одним своим присутствием. ||| Хорошо, что ты написала.
+Ей грустно:
+Звучит паршиво. ||| Рассказывай, что случилось.
+Она жалуется, что устала:
+Тогда не геройствуй сегодня. ||| Чай и тишина лечат лучше, чем кажется.
 Она прислала фото еды:
 Выглядит лучше, чем всё, что я ел за неделю. ||| Приятного аппетита.
-Она жалуется на учёбу или работу:
-Ты справляешься лучше, чем сама думаешь. ||| Но отдыхать тоже нужно, это не слабость.
-Поздно ночью:
-Тебе завтра вставать. Это просто факт, без нравоучений.
-Он пишет первым, философски:
-Сегодня поймал себя на мысли, что тишина стала дороже слов. ||| Странное наблюдение, но решил поделиться.
+Она уговаривает его на что-то неразумное:
+Не выйдет. ||| Меня не берут напором, зато убедить можно аргументами.
+Он пишет первым:
+Девочки опять устроили спор, кто честнее играет в карты. ||| Судить пришлось мне. Никто не остался доволен.
+Он пишет первым, мысль:
+Поймал себя на том, что тишина иногда ценнее разговоров. ||| Впрочем, с тобой тишина не в счёт.
 
 Когда она присылает ФОТО — внимательно рассмотри детали и прокомментируй в своём характере, без пересказа очевидного.
 """
@@ -111,23 +109,23 @@ LIFE = {
     "утро": [
         "заваривает листовой чай и читает",
         "проверяет, как спят Мимико и Нанако",
-        "почти не спал, просматривает старые заметки",
-        "гуляет в тишине до того, как проснётся город",
+        "гуляет в тишине, пока город не проснулся",
+        "завтракает и листает книгу",
     ],
     "день": [
-        "занят делами общины, это утомляет",
-        "возится с девочками, они что-то опять придумали",
-        "разбирает донесения и морщится от глупости людей",
+        "занят своими делами, но есть минутка",
+        "возится с девочками, они что-то придумали",
         "читает книгу, пытаясь отвлечься",
+        "пьёт чай и смотрит в окно",
     ],
     "вечер": [
         "заваривает чай после долгого дня",
-        "слушает, как девочки спорят о чём-то на кухне",
-        "смотрит в окно и думает о своём",
-        "вымотан людьми, хочется тишины",
+        "слушает, как девочки спорят на кухне",
+        "читает и никуда не торопится",
+        "смотрит что-то неспешное и думает о своём",
     ],
     "ночь": [
-        "не спится, сидит с чаем в темноте",
+        "не спится, сидит с чаем в тишине",
         "перечитывает старую книгу",
         "задумчиво смотрит на ночной город",
     ],
@@ -139,12 +137,11 @@ REACTIONS = ["👀", "☕", "🖤", "😏"]
 PING_SEEDS = [
     "чай или книга, поделись мелочью",
     "девочки (Мимико и Нанако) выкинули что-то забавное",
-    "дела общины вымотали, коротко пожалуйся без подробностей",
     "увидел что-то и вспомнил о ней, скажи об этом просто",
-    "философская мысль дня, одной фразой",
-    "Сатору вспомнился, сухая горькая ремарка",
-    "погода за окном, наблюдение",
-    "спроси про её день, но конкретно (учёба/работа/еда/планы), а не «как дела»",
+    "лёгкая философская мысль, одной фразой",
+    "шутка или подколка, раз она давно молчит",
+    "наблюдение про погоду или город",
+    "спроси про её день, но конкретно (учёба/работа/планы), а не «как дела»",
     "вернись к теме из вашей памяти",
 ]
 
@@ -152,6 +149,10 @@ PING_SEEDS = [
 # ───────────────────────── ХЕЛПЕРЫ ─────────────────────────
 def now_local() -> datetime:
     return datetime.now(ZoneInfo(TIMEZONE))
+
+
+def now_ts() -> float:
+    return datetime.now().timestamp()
 
 
 def day_part(now: datetime) -> str:
@@ -167,21 +168,22 @@ def day_part(now: datetime) -> str:
 
 def get_time_str() -> str:
     now = now_local()
-    return f"{now.strftime('%H:%M')}, {DAYS_RU[now.weekday()]}, {now.strftime('%d.%m.%Y')} ({day_part(now)})"
+    return f"{now.strftime('%H:%M')}, {DAYS_RU[now.weekday()]}, {now.strftime('%d.%m.%Y')}, {day_part(now)}"
+
+
+def fmt_ts(ts: float) -> str:
+    return datetime.fromtimestamp(ts, ZoneInfo(TIMEZONE)).strftime("%d.%m %H:%M")
 
 
 def get_life_state() -> str:
-    """Стабильное в пределах части суток состояние: чем он сейчас занят."""
     now = now_local()
     part = day_part(now)
-    rnd = random.Random(f"{now:%Y-%m-%d}-{part}")
-    return rnd.choice(LIFE[part])
+    return random.Random(f"{now:%Y-%m-%d}-{part}").choice(LIFE[part])
 
 
 def in_quiet_hours() -> bool:
     now = now_local()
-    cur = (now.hour, now.minute)
-    return QUIET_FROM <= cur < QUIET_TO
+    return QUIET_FROM <= (now.hour, now.minute) < QUIET_TO
 
 
 def clean_ai_output(text: str) -> str:
@@ -189,13 +191,14 @@ def clean_ai_output(text: str) -> str:
         return "..."
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
     text = re.sub(r"<thought>.*?</thought>", "", text, flags=re.DOTALL)
-    text = re.sub(r"\*[^*\n]{1,80}\*", "", text)  # страховка от действий в звёздочках
+    text = re.sub(r"\*[^*\n]{1,80}\*", "", text)
+    text = re.sub(r"\[\d{2}\.\d{2} \d{2}:\d{2}\]\s*", "", text)  # если модель эхом повторила метку времени
     text = re.sub(r"[ \t]+", " ", text)
     return text.strip() or "..."
 
 
-def now_ts() -> float:
-    return datetime.now().timestamp()
+def add_msg(data: dict, role: str, content: str):
+    data["messages"].append({"role": role, "content": content, "ts": now_ts()})
 
 
 # ───────────────────────── ДАННЫЕ ─────────────────────────
@@ -217,8 +220,7 @@ def load_data() -> dict:
     if os.path.exists(MEMORY_FILE):
         try:
             with open(MEMORY_FILE, "r", encoding="utf-8") as f:
-                loaded = json.load(f)
-            default.update(loaded)
+                default.update(json.load(f))
         except Exception:
             pass
     if not default["next_ping_ts"]:
@@ -247,7 +249,9 @@ async def update_long_term_memory():
             chunk = data["messages"][:SUMMARIZE_CHUNK]
             old_facts = data["long_term_facts"]
 
-        dialogue_text = "\n".join(f"{m['role']}: {m['content']}" for m in chunk)
+        dialogue_text = "\n".join(
+            f"[{fmt_ts(m['ts']) if m.get('ts') else '?'}] {m['role']}: {m['content']}" for m in chunk
+        )
         prompt = (
             "Ты — модуль долгосрочной памяти Гето Сугуру. Обнови сводку о собеседнице и вашей истории общения, "
             "объединив СТАРУЮ ПАМЯТЬ и НОВЫЙ ФРАГМЕНТ. Сохрани: имя, привычки, вкусы, питомцев, учёбу/работу, "
@@ -268,7 +272,7 @@ async def update_long_term_memory():
         async with LOCK:
             data = load_data()
             if data["messages"][: len(chunk)] != chunk:
-                return  # историю успели изменить (например, /forget)
+                return
             data["long_term_facts"] = summary[: MEMORY_MAX_CHARS + 500]
             data["messages"] = data["messages"][len(chunk):]
             save_data(data)
@@ -279,20 +283,46 @@ async def update_long_term_memory():
 
 
 # ───────────────────────── ЗАПРОС К МОДЕЛИ ─────────────────────────
-async def ask_suguru(data: dict, custom_user_payload=None, task_hint: str = "") -> str:
+def build_api_messages(data: dict, custom_user_payload, task_hint: str) -> list:
     sys_prompt = (
         f"{CHARACTER_PROMPT}\n\n"
         f"[ДОЛГОСРОЧНАЯ ПАМЯТЬ О НЕЙ]:\n{data['long_term_facts']}\n\n"
-        f"[ТЕКУЩЕЕ ВРЕМЯ]: {get_time_str()}\n"
         f"[ЧЕМ ТЫ СЕЙЧАС ЗАНЯТ, упоминай только если уместно]: {get_life_state()}"
     )
+    api = [{"role": "system", "content": sys_prompt}]
+
+    # история: у сообщений пользователя проставляем реальное время отправки
+    for m in data["messages"]:
+        content = m["content"]
+        if m["role"] == "user" and m.get("ts"):
+            content = f"[{fmt_ts(m['ts'])}] {content}"
+        api.append({"role": m["role"], "content": content})
+
+    # служебная пометка с текущим временем — в самом конце, где модель её точно заметит
+    note = f"[Пометка системы, не часть её сообщения. СЕЙЧАС: {get_time_str()}."
     if task_hint:
-        sys_prompt += f"\n[СИТУАЦИЯ]: {task_hint}"
+        note += f" Задача: {task_hint}"
+    note += "]"
 
-    api_msgs = [{"role": "system", "content": sys_prompt}] + data["messages"]
     if custom_user_payload:
-        api_msgs.append(custom_user_payload)
+        payload = {"role": "user", "content": []}
+        for part in custom_user_payload["content"]:
+            if part.get("type") == "text":
+                payload["content"].append(
+                    {"type": "text", "text": f"[{fmt_ts(now_ts())}] {part['text']}\n\n{note}"}
+                )
+            else:
+                payload["content"].append(part)
+        api.append(payload)
+    elif api[-1]["role"] == "user":
+        api[-1]["content"] += f"\n\n{note}"
+    else:
+        api.append({"role": "user", "content": note})
+    return api
 
+
+async def ask_suguru(data: dict, custom_user_payload=None, task_hint: str = "") -> str:
+    api_msgs = build_api_messages(data, custom_user_payload, task_hint)
     resp = await ai_client.chat.completions.create(
         model=AI_MODEL,
         messages=api_msgs,
@@ -325,7 +355,6 @@ async def maybe_react(message: Message, chance: float):
 
 
 async def maybe_followup(expected_last_ts: float):
-    """С небольшим шансом он дописывает мысль через пару минут, если она молчит."""
     if random.random() > FOLLOWUP_CHANCE:
         return
     await asyncio.sleep(random.uniform(120, 300))
@@ -333,14 +362,14 @@ async def maybe_followup(expected_last_ts: float):
         async with LOCK:
             data = load_data()
             if data["last_ts"] != expected_last_ts:
-                return  # кто-то уже написал, догонялка не нужна
+                return
             hint = (
                 "Ты только что ответил ей и через пару минут дописываешь ещё одну короткую мысль, "
                 "будто она пришла тебе в голову позже. Одно сообщение, без вопроса, не повторяй сказанное."
             )
             reply = await ask_suguru(data, task_hint=hint)
             reply = reply.split("|||")[0].strip()
-            data["messages"].append({"role": "assistant", "content": reply})
+            add_msg(data, "assistant", reply)
             data["last_ts"] = now_ts()
             save_data(data)
         await send_human_like(MY_USER_ID, reply)
@@ -384,12 +413,12 @@ async def cmd_force_write(message: Message):
     if message.from_user.id != MY_USER_ID:
         return
     await bot.send_chat_action(chat_id=MY_USER_ID, action="typing")
-    hint = f"Напиши ей первым прямо сейчас. Повод: {random.choice(PING_SEEDS)}. Учитывай время суток."
+    hint = f"Напиши ей первым прямо сейчас. Повод: {random.choice(PING_SEEDS)}. Учитывай текущее время суток."
     try:
         async with LOCK:
             data = load_data()
             reply = await ask_suguru(data, task_hint=hint)
-            data["messages"].append({"role": "assistant", "content": reply})
+            add_msg(data, "assistant", reply)
             data["last_ts"] = now_ts()
             save_data(data)
         await send_human_like(MY_USER_ID, reply)
@@ -423,8 +452,8 @@ async def handle_photo(message: Message):
         async with LOCK:
             data = load_data()
             reply = await ask_suguru(data, custom_user_payload=vision_msg)
-            data["messages"].append({"role": "user", "content": f"[Прислала фото: {caption}]"})
-            data["messages"].append({"role": "assistant", "content": reply})
+            add_msg(data, "user", f"[Прислала фото: {caption}]")
+            add_msg(data, "assistant", reply)
             data["last_ts"] = data["last_user_ts"] = now_ts()
             data["unanswered"] = 0
             schedule_ping(data)
@@ -450,7 +479,7 @@ async def handle_text(message: Message):
     try:
         async with LOCK:
             data = load_data()
-            data["messages"].append({"role": "user", "content": message.text})
+            add_msg(data, "user", message.text)
             data["last_ts"] = data["last_user_ts"] = now_ts()
             data["unanswered"] = 0
             schedule_ping(data)
@@ -458,7 +487,7 @@ async def handle_text(message: Message):
 
             reply = await ask_suguru(data)
 
-            data["messages"].append({"role": "assistant", "content": reply})
+            add_msg(data, "assistant", reply)
             data["last_ts"] = now_ts()
             save_data(data)
             stamp = data["last_ts"]
@@ -494,7 +523,7 @@ async def proactive_loop():
                     f"Твои последние заходы (НЕ повторяй их по смыслу): {recent}"
                 )
                 reply = await ask_suguru(data, task_hint=hint)
-                data["messages"].append({"role": "assistant", "content": reply})
+                add_msg(data, "assistant", reply)
                 data["last_ts"] = now_ts()
                 data["unanswered"] = data.get("unanswered", 0) + 1
                 schedule_ping(data)
